@@ -1,9 +1,22 @@
 const views = new Map()
 const relocatedPrefixes = []
 const forgottenPrefixes = []
+const listeners = new Set()
+
+const MAX_EXPORTED_VIEWS = 100
 
 let activeRoot = null
 let generationClock = 0
+
+function notifyChange() {
+  for (const listener of [...listeners]) {
+    try {
+      listener()
+    } catch (err) {
+      console.error('editor view listener failed', err)
+    }
+  }
+}
 
 function separatorOf(filePath) {
   return filePath.includes('\\') ? '\\' : '/'
@@ -92,25 +105,38 @@ export function getEditorView(filePath) {
 }
 
 export function saveEditorView(filePath, view, mountedGeneration = getMountGeneration(filePath), seen = new Set()) {
+  const saved = storeEditorView(filePath, view, mountedGeneration, seen)
+  if (saved) notifyChange()
+  return saved
+}
+
+function storeEditorView(filePath, view, mountedGeneration, seen) {
   const normalized = normalizeView(view)
   if (!normalized || !filePath || seen.has(filePath)) return false
   seen.add(filePath)
   if (!isUnderActiveRoot(filePath)) return false
 
   if (mountedGeneration === getMountGeneration(filePath)) {
-    views.set(filePath, normalized)
+    setMostRecent(filePath, normalized)
     return true
   }
 
   const relocation = findRelocation(filePath)
   if (!relocation) return false
   if (findRelocation(relocation.next)) {
-    return saveEditorView(relocation.next, normalized, -1, seen)
+    return storeEditorView(relocation.next, normalized, -1, seen)
   }
   if (highestGeneration(forgottenPrefixes, relocation.next) > relocation.entry.generation) return false
   if (!isUnderActiveRoot(relocation.next)) return false
-  views.set(relocation.next, normalized)
+  setMostRecent(relocation.next, normalized)
   return true
+}
+
+// Re-inserting moves the entry to the end of the Map's insertion order, so
+// exportEditorViews() drops the least recently saved files first.
+function setMostRecent(filePath, view) {
+  views.delete(filePath)
+  views.set(filePath, view)
 }
 
 export function forgetEditorViews(targetPath) {
@@ -124,6 +150,7 @@ export function forgetEditorViews(targetPath) {
   for (const key of [...views.keys()]) {
     if (covers(targetPath, key)) views.delete(key)
   }
+  notifyChange()
 }
 
 export function relocateEditorViews(oldPath, newPath) {
@@ -148,6 +175,42 @@ export function relocateEditorViews(oldPath, newPath) {
     toPrefix,
     generation: ++generationClock
   })
+  notifyChange()
+}
+
+export function getActiveRoot() {
+  return activeRoot
+}
+
+export function exportEditorViews() {
+  const entries = [...views.entries()]
+  const kept = entries.length > MAX_EXPORTED_VIEWS
+    ? entries.slice(entries.length - MAX_EXPORTED_VIEWS)
+    : entries
+  const result = {}
+  for (const [filePath, view] of kept) {
+    result[filePath] = { ...view }
+  }
+  return result
+}
+
+export function importEditorViews(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return
+  for (const [filePath, view] of Object.entries(obj)) {
+    if (!filePath) continue
+    const normalized = normalizeView(view)
+    if (!normalized) continue
+    if (!isUnderActiveRoot(filePath)) continue
+    views.set(filePath, normalized)
+  }
+}
+
+export function subscribeEditorViews(listener) {
+  if (typeof listener !== 'function') return () => {}
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
 }
 
 export function setActiveRoot(rootPath) {

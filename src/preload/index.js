@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   removeFromDirectoryHistory: (dirPath) => ipcRenderer.invoke('history:remove', dirPath),
   getLastFile: (dirPath) => ipcRenderer.invoke('lastFile:get', dirPath),
   setLastFile: (dirPath, filePath) => ipcRenderer.invoke('lastFile:set', dirPath, filePath),
+  getEditorViews: (rootPath) => ipcRenderer.invoke('editorViews:get', rootPath),
+  saveEditorViews: (rootPath, views) => ipcRenderer.invoke('editorViews:set', rootPath, views),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (settings) => ipcRenderer.invoke('settings:set', settings),
   getZoomFactor: () => ipcRenderer.invoke('view:getZoomFactor'),
