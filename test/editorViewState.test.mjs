@@ -3,16 +3,19 @@ import assert from 'node:assert/strict'
 import {
   classifyScrollChange,
   classifyViewportChange,
+  exportEditorViews,
   forgetEditorViews,
   getEditorView,
   getMountGeneration,
+  importEditorViews,
   isRestoredViewport,
   mergeScrollPosition,
   relocateEditorViews,
   resetEditorViewState,
   resolveEditorView,
   saveEditorView,
-  setActiveRoot
+  setActiveRoot,
+  subscribeEditorViews
 } from '../src/renderer/src/components/TextEditor/editorViewState.mjs'
 
 const plainView = {
@@ -291,4 +294,88 @@ test('Windowsの区切りでも配下判定する', () => {
 
   relocateEditorViews('C:\\notes-extra', 'C:\\archive')
   assert.equal(getEditorView('C:\\archive\\b.txt').scrollTop, 5)
+})
+
+test('exportとimportの往復でビューが保持される', () => {
+  setActiveRoot('/proj')
+  saveEditorView('/proj/a.txt', plainView)
+  saveEditorView('/proj/b.md', { ...plainView, mode: 'markdown', scrollTop: 12 })
+  const exported = exportEditorViews()
+
+  resetEditorViewState()
+  setActiveRoot('/proj')
+  importEditorViews(exported)
+
+  assert.deepEqual(getEditorView('/proj/a.txt'), plainView)
+  assert.deepEqual(getEditorView('/proj/b.md'), { ...plainView, mode: 'markdown', scrollTop: 12 })
+  assert.deepEqual(exportEditorViews(), exported)
+})
+
+test('importは不正なエントリをスキップする', () => {
+  setActiveRoot('/proj')
+  importEditorViews({
+    '/proj/ok.txt': plainView,
+    '/proj/bad-mode.txt': { ...plainView, mode: 'rich' },
+    '/proj/bad-scroll.txt': { ...plainView, scrollTop: '240' },
+    '/proj/nan-scroll.txt': { ...plainView, scrollTop: Number.NaN },
+    '/proj/null.txt': null,
+    '/proj/string.txt': 'plain'
+  })
+
+  assert.deepEqual(getEditorView('/proj/ok.txt'), plainView)
+  assert.equal(getEditorView('/proj/bad-mode.txt'), null)
+  assert.equal(getEditorView('/proj/bad-scroll.txt'), null)
+  assert.equal(getEditorView('/proj/nan-scroll.txt'), null)
+  assert.equal(getEditorView('/proj/null.txt'), null)
+  assert.equal(getEditorView('/proj/string.txt'), null)
+  assert.deepEqual(Object.keys(exportEditorViews()), ['/proj/ok.txt'])
+})
+
+test('importはアクティブルート外のパスをスキップする', () => {
+  setActiveRoot('/proj')
+  importEditorViews({
+    '/proj/a.txt': plainView,
+    '/proj-extra/b.txt': plainView,
+    '/other/c.txt': plainView
+  })
+
+  assert.deepEqual(getEditorView('/proj/a.txt'), plainView)
+  assert.equal(getEditorView('/proj-extra/b.txt'), null)
+  assert.equal(getEditorView('/other/c.txt'), null)
+})
+
+test('exportは最後の100件に制限され、古いものから捨てる', () => {
+  setActiveRoot('/proj')
+  for (let index = 0; index < 105; index += 1) {
+    saveEditorView(`/proj/${index}.txt`, { ...plainView, scrollTop: index })
+  }
+
+  const exported = exportEditorViews()
+  const keys = Object.keys(exported)
+  assert.equal(keys.length, 100)
+  assert.equal(keys[0], '/proj/5.txt')
+  assert.equal(keys[99], '/proj/104.txt')
+  assert.equal(exported['/proj/0.txt'], undefined)
+  assert.equal(exported['/proj/104.txt'].scrollTop, 104)
+})
+
+test('変更があると購読者に通知され、解除後は通知されない', () => {
+  setActiveRoot('/proj')
+  let calls = 0
+  const unsubscribe = subscribeEditorViews(() => { calls += 1 })
+
+  saveEditorView('/proj/a.txt', plainView)
+  assert.equal(calls, 1)
+  assert.equal(saveEditorView('/other/a.txt', plainView), false)
+  assert.equal(calls, 1)
+  relocateEditorViews('/proj/a.txt', '/proj/b.txt')
+  assert.equal(calls, 2)
+  forgetEditorViews('/proj/b.txt')
+  assert.equal(calls, 3)
+  importEditorViews({ '/proj/c.txt': plainView })
+  assert.equal(calls, 3)
+
+  unsubscribe()
+  saveEditorView('/proj/d.txt', plainView)
+  assert.equal(calls, 3)
 })

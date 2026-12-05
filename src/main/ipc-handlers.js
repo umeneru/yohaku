@@ -6,6 +6,7 @@ import { constants } from 'fs'
 const HISTORY_FILE = join(app.getPath('userData'), 'directory-history.json')
 const SETTINGS_FILE = join(app.getPath('userData'), 'settings.json')
 const LAST_FILES_FILE = join(app.getPath('userData'), 'last-opened-files.json')
+const EDITOR_VIEWS_FILE = join(app.getPath('userData'), 'editor-views.json')
 
 const DEFAULT_SETTINGS = { hotkey: 'CommandOrControl+Shift+Y', headingChar: '#', sidebarLayout: 'default', outlineVisible: true, treeDefaultOpen: true }
 
@@ -57,6 +58,38 @@ async function loadLastFiles() {
   } catch {
     return {}
   }
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+async function loadEditorViews() {
+  try {
+    const data = await readFile(EDITOR_VIEWS_FILE, 'utf-8')
+    const parsed = JSON.parse(data)
+    return isPlainObject(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+async function getEditorViews(rootPath) {
+  if (typeof rootPath !== 'string' || !rootPath) return {}
+  const allViews = await loadEditorViews()
+  const views = allViews[rootPath]
+  return isPlainObject(views) ? views : {}
+}
+
+async function saveEditorViews(rootPath, viewsByFile) {
+  if (typeof rootPath !== 'string' || !rootPath) return
+  const allViews = await loadEditorViews()
+  if (isPlainObject(viewsByFile) && Object.keys(viewsByFile).length > 0) {
+    allViews[rootPath] = viewsByFile
+  } else {
+    delete allViews[rootPath]
+  }
+  await writeFile(EDITOR_VIEWS_FILE, JSON.stringify(allViews, null, 2), 'utf-8')
 }
 
 async function saveLastFile(dirPath, filePath) {
@@ -420,6 +453,14 @@ export function registerIpcHandlers() {
 
   ipcMain.handle('lastFile:set', async (_event, dirPath, filePath) => {
     await saveLastFile(dirPath, filePath)
+  })
+
+  ipcMain.handle('editorViews:get', async (_event, rootPath) => {
+    return await getEditorViews(rootPath)
+  })
+
+  ipcMain.handle('editorViews:set', async (_event, rootPath, viewsByFile) => {
+    await saveEditorViews(rootPath, viewsByFile)
   })
 
   ipcMain.handle('fs:checkDirectoryEmpty', async (_event, dirPath) => {

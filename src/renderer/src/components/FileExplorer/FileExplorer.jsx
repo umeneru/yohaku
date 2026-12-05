@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react'
+import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { useAppState, useAppDispatch } from '../../context/AppContext'
 import TreeNode from './TreeNode'
 import ContextMenu from './ContextMenu'
@@ -7,9 +7,13 @@ import DirectoryPicker from './DirectoryPicker'
 import SearchPanel from './SearchPanel'
 import Settings from '../Settings/Settings'
 import {
+  exportEditorViews,
   forgetEditorViews,
+  getActiveRoot,
+  importEditorViews,
   relocateEditorViews,
-  setActiveRoot
+  setActiveRoot,
+  subscribeEditorViews
 } from '../TextEditor/editorViewState.mjs'
 import styles from './FileExplorer.module.css'
 import { join as pathJoin } from './pathUtil'
@@ -23,6 +27,7 @@ function FileExplorer() {
   const [showSettings, setShowSettings] = useState(false)
   const [showSearch, setShowSearch] = useState(false)
   const [history, setHistory] = useState([])
+  const flushEditorViewsRef = useRef(null)
 
   useEffect(() => {
     const loadInitial = async () => {
@@ -52,14 +57,64 @@ function FileExplorer() {
     }
   }, [])
 
+  // Persist editor views (scroll/cursor per file) so they survive restarts
+  useEffect(() => {
+    if (!rootPath) return
+    let timer = null
+
+    const save = () => {
+      // The in-memory views belong to another root once setActiveRoot has
+      // switched; saving them here would overwrite this root's entry.
+      if (getActiveRoot() !== rootPath) return
+      window.electronAPI.saveEditorViews(rootPath, exportEditorViews()).catch((err) => {
+        console.error('Failed to save editor views', err)
+      })
+    }
+
+    const flush = () => {
+      if (timer === null) return
+      clearTimeout(timer)
+      timer = null
+      save()
+    }
+
+    const unsubscribe = subscribeEditorViews(() => {
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        save()
+      }, 400)
+    })
+
+    const handleBeforeUnload = () => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      save()
+    }
+
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    flushEditorViewsRef.current = flush
+
+    return () => {
+      unsubscribe()
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+      if (timer !== null) clearTimeout(timer)
+      timer = null
+      if (flushEditorViewsRef.current === flush) flushEditorViewsRef.current = null
+    }
+  }, [rootPath])
+
   const openDirectory = async (dirPath) => {
     try {
       window.electronAPI.stopWatcher()
-      const [treeData, lastFilePath] = await Promise.all([
+      const [treeData, lastFilePath, savedViews] = await Promise.all([
         treeDefaultOpen
           ? window.electronAPI.readDirectoryRecursive(dirPath)
           : window.electronAPI.readDirectory(dirPath),
-        window.electronAPI.getLastFile(dirPath)
+        window.electronAPI.getLastFile(dirPath),
+        window.electronAPI.getEditorViews(dirPath)
       ])
 
       let lastFileContent = null
@@ -71,7 +126,12 @@ function FileExplorer() {
         }
       }
 
+      // Write out pending changes for the current root before its views are cleared
+      flushEditorViewsRef.current?.()
+      // Re-opening the same root keeps the in-memory views, which are newer than disk
+      const isSameRoot = getActiveRoot() === dirPath
       setActiveRoot(dirPath)
+      if (!isSameRoot) importEditorViews(savedViews)
       dispatch({ type: 'SET_ROOT', rootPath: dirPath, tree: treeData })
       if (lastFileContent !== null) {
         dispatch({ type: 'OPEN_FILE', filePath: lastFilePath, content: lastFileContent })
